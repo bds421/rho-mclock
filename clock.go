@@ -12,6 +12,7 @@ type Clock struct {
 	baseMs    int64     // counter: time.Since(epoch) at creation
 	baseUs    int64     // counter: time.Since(epoch) in microseconds at creation
 	epoch     time.Time // fallback: stored epoch with monotonic reading
+	offset    int64     // linux counter: nanoseconds from the process's counter map to the epoch
 }
 
 // ticksToMs converts a tick delta to milliseconds using exact

@@ -37,8 +37,12 @@ unixMs := w.Now() // follows the system clock, re-read every second
 **linux/amd64 fast path:**
 1. Taken only when the CPU reports an invariant TSC (CPUID leaf `0x80000007`, EDX bit 8), which runs at one rate in every power state and on every core.
 2. The TSC's rate is not reported by every CPU (AMD does not), so it is measured once per process, at the first `New` or `NewWall`: TSC reads bracket a read of the kernel's monotonic clock, the narrowest of 16 brackets is kept at each end, and the window grows by 1 ms steps until the rate's error bound is at most 10 ppm or 250 ms have passed. A bound still above 100 ppm then keeps the fallback. On a host whose kernel clock source is TSC this took 3 ms and reached 9.3 ppm; on one whose clock source is HPET, where one clock read costs about 1 µs, the window is expected to grow to about 100 ms (an estimate from that cost, not yet measured).
-3. `New()` reads the TSC on both sides of `time.Since(epoch)`; `Now()` and `NowMicro()` convert the TSC delta as on darwin. The read is `LFENCE; RDTSC`, ordered after earlier loads as the kernel orders its own reads, so a clock never steps back, also across goroutines and cores.
-4. A process that never makes a clock pays nothing.
+3. The process keeps one map from the TSC to the kernel's monotonic clock, a straight segment at a time. The first reader after a segment's end (one second) reads the kernel's clock between two TSC reads and starts the next segment at the old segment's reading there, with a rate that meets the kernel's time one second later. A correction changes only the rate, never the reading, so the clock never steps; the rate is measured over everything since calibration and changed by at most 500 ppm against it. That is the most the kernel lets NTP slew its own clock; at it, an error of 1 ms is gone in 2 s. A larger error, after a pause or a wide bracket, is spread over the following seconds. There is no goroutine.
+4. `New()` keeps only its offset from that map to the epoch, read around `time.Since(epoch)`. `Now()` and `NowMicro()` are one atomic load, one `LFENCE; RDTSC` and one multiply. The read is ordered after earlier loads as the kernel orders its own reads, so a clock never steps back, also across goroutines, cores and copies of one clock.
+5. **The bound:** the clock stays within ε·1 s + w/2 of `time.Since` for any uptime. ε is the error of the measured rate: at most the calibration's bound (10 ppm where reached, never above 100 ppm), shrinking as the measured span grows. w is the width of the TSC bracket around a kernel read: tens of ns where the kernel clock source is TSC, about 1-2 µs where it is HPET. That gives about 11 µs at 10 ppm and 101 µs at 100 ppm; on the test host, 3 µs worst over 3 s. A process that reads no clock for a time G may find its first reading off by ε·G more; corrections remove that at up to 500 µs a second.
+6. A process that never makes a clock pays nothing.
+
+**darwin/arm64:** `Clock` runs on the counter's nominal rate (`CNTFRQ_EL0`) and is not corrected against the system clock.
 
 **Forced fallback:** `MCLOCK_FALLBACK=1` in the environment keeps every clock of the process on the system clock. A virtual machine may emulate the TSC or change its rate on migration; set it there. The variable is read once, at the first clock.
 
@@ -69,12 +73,14 @@ linux/amd64, Go 1.26, a 16-core desktop CPU with an invariant TSC, kernel clock 
 
 | Benchmark | fast path | `MCLOCK_FALLBACK=1` |
 |---|---|---|
-| `mclock.Now()` | 17.0 | 19.2 |
-| `Wall.Now()` | 15.3 | 34.1 |
-| `time.Since().Milliseconds()` | 18.7 | |
-| `time.Now().UnixMilli()` | 33.8 | |
+| `mclock.Now()` | 16.2 | 19.5 |
+| `mclock.NowMicro()` | 16.1 | 19.7 |
+| `Wall.Now()` | 15.2 | 34.5 |
+| `time.Since().Milliseconds()` | 19.0 | |
+| `time.Now().UnixMilli()` | 33.4 | |
+| one `LFENCE; RDTSC` | 13.3 | |
 
-On a host of the same CPU whose kernel clock source is HPET, `time.Now` costs about 2,080 ns and `time.Since` about 1,070 ns a call, while one TSC read costs about 7 ns: there the fast path is what the counter read costs.
+On a host of the same CPU whose kernel clock source is HPET, `time.Now` costs about 2,080 ns and `time.Since` about 1,070 ns a call, while one TSC read costs about 7 ns: there the fast path measured 18.5 ns for `Now()` and 16.5 ns for `Wall.Now()`.
 
 ## Requirements
 

@@ -28,22 +28,95 @@ func TestCalibration(t *testing.T) {
 	}
 }
 
-func TestFastPathWithinAMillisecond(t *testing.T) {
+func TestFastPathFollowsTheKernelClock(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the 3 s agreement test in short mode")
 	}
 	needFast(t)
+	// The stated bound with the calibration's rate error, plus 5 µs for the time.Since read and truncation.
+	bound := int64(calBound*float64(monoEvery.Microseconds())) + 5
 	epoch := time.Now().Add(-time.Hour)
 	clk := New(epoch)
 	worst := int64(0)
 	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		diff := clk.NowMicro() - time.Since(epoch).Microseconds()
 		worst = max(worst, diff, -diff)
-		if diff < -1000 || diff > 1000 {
-			t.Fatalf("NowMicro is %d µs off time.Since, want within 1000", diff)
+		if diff < -bound || diff > bound {
+			t.Fatalf("NowMicro is %d µs off time.Since, want within %d", diff, bound)
 		}
 	}
-	t.Logf("worst difference to time.Since over 3 s: %d µs", worst)
+	t.Logf("worst difference to time.Since over 3 s: %d µs, bound %d µs", worst, bound)
+}
+
+// withReference runs f with the kernel's clock replaced by ref of the nanoseconds the counter gives at its
+// calibrated rate, and corrections every interval, then restarts the real mapping.
+func withReference(t *testing.T, ref func(ns float64) int64, every time.Duration, f func()) {
+	t.Helper()
+	needFast(t)
+	savedNow, savedEvery := monoNow, monoEvery
+	defer func() {
+		monoNow, monoEvery = savedNow, savedEvery
+		tk, kk, _ := sample(16)
+		startMono(tk, kk, tk, kk, 1e9/float64(freq))
+	}()
+	start, nsPerTick := counterValue(), 1e9/float64(freq)
+	monoNow = func() int64 { return ref(float64(counterValue()-start) * nsPerTick) }
+	monoEvery = every
+	tk, kk, _ := sample(16)
+	startMono(tk, kk, tk, kk, nsPerTick)
+	f()
+}
+
+func TestClockMeetsAReferenceOff100ppm(t *testing.T) {
+	const every = 10 * time.Millisecond
+	withReference(t, func(ns float64) int64 { return int64(ns * (1 + 100e-6)) }, every, func() {
+		clk := New(time.Now().Add(-time.Hour))
+		c0, r0 := clk.NowMicro(), monoNow()
+		for range 30 {
+			time.Sleep(every)
+			clk.NowMicro()
+		}
+		off := (clk.NowMicro() - c0) - (monoNow()-r0)/1000
+		// The bound: the 100 ppm rate error over one interval, plus 2 µs for the bracket and truncation.
+		bound := int64(100e-6*float64(every.Microseconds())) + 2
+		if off < -bound || off > bound {
+			t.Fatalf("after 30 intervals the clock is %d µs off its reference, want within %d", off, bound)
+		}
+		t.Logf("after 30 intervals of %v against a reference 100 ppm fast: %d µs off, bound %d µs", every, off, bound)
+	})
+}
+
+func TestNeverStepsBackAcrossCorrections(t *testing.T) {
+	// A reference that jumps 1 ms forward and back every 20 ms: the clock may only follow it at the rate cap.
+	jumpy := func(ns float64) int64 { return int64(ns) + int64(ns/20e6)%2*1e6 }
+	withReference(t, jumpy, time.Millisecond, func() {
+		clk := New(time.Now().Add(-time.Hour))
+		var seen atomic.Int64
+		var wg sync.WaitGroup
+		end := time.Now().Add(200 * time.Millisecond)
+		for g := range 32 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				c := &clk
+				if g%2 == 1 {
+					cp := clk
+					c = &cp
+				}
+				for time.Now().Before(end) {
+					before := seen.Load()
+					v := c.NowMicro()
+					if v < before {
+						t.Errorf("NowMicro %d is below %d, read earlier by another goroutine", v, before)
+						return
+					}
+					for cur := seen.Load(); v > cur && !seen.CompareAndSwap(cur, v); cur = seen.Load() {
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	})
 }
 
 func TestNeverStepsBackAcrossGoroutines(t *testing.T) {

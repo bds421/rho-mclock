@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - linux/amd64 fast path: reads the TSC (`LFENCE; RDTSC`) when the CPU reports an invariant TSC, its rate measured once per process at the first clock to within 10 ppm or for at most 250 ms; above 100 ppm the fallback stays
+- linux/amd64 `Clock` reads the TSC through one map per process to the kernel's monotonic clock, corrected every second by its rate alone (at most 500 ppm), so it never steps and stays within ε·1 s + w/2 of `time.Since` for any uptime
 - `MCLOCK_FALLBACK=1` keeps every clock of the process on the system clock (for virtual machines)
 - `Wall` and `NewWall(epoch, every)`: a clock that follows the system's wall clock, reading the counter and re-reading the system clock every interval; it may step with the system clock
 
