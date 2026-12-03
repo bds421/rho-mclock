@@ -2,6 +2,7 @@ package mclock
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -239,5 +240,72 @@ func BenchmarkTimeSinceMicro(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		sink = time.Since(epoch).Microseconds()
+	}
+}
+
+func TestWallFollowsAStepOfItsReference(t *testing.T) {
+	var offset atomic.Int64
+	saved := wallNow
+	wallNow = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	defer func() { wallNow = saved }()
+
+	const every = 20 * time.Millisecond
+	w := NewWall(time.Unix(0, 0), every)
+	for _, step := range []time.Duration{-10 * time.Second, 20 * time.Second} {
+		offset.Add(int64(step))
+		time.Sleep(2 * every)
+		want := wallNow().UnixMilli()
+		if got := w.Now(); got < want-1 || got > want+1 {
+			t.Fatalf("after a step of %v and two intervals Wall reads %d ms, its reference %d", step, got, want)
+		}
+	}
+}
+
+func TestWallWithinAMillisecond(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the 3 s agreement test in short mode")
+	}
+	w := NewWall(time.Unix(0, 0), time.Second)
+	worst := int64(0)
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		diff := w.NowMicro() - time.Now().UnixMicro()
+		worst = max(worst, diff, -diff)
+		if diff < -1000 || diff > 1000 {
+			t.Fatalf("Wall.NowMicro is %d µs off time.Now, want within 1000", diff)
+		}
+	}
+	t.Logf("worst difference to time.Now over 3 s: %d µs (fast path: %v)", worst, wallFreq() != 0)
+}
+
+func TestWallMillisAndMicrosAgree(t *testing.T) {
+	w := NewWall(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Second)
+	for range 100 {
+		ms, us := w.Now(), w.NowMicro()
+		if d := us/1000 - ms; d < 0 || d > 1 {
+			t.Fatalf("NowMicro()/1000=%d, Now()=%d", us/1000, ms)
+		}
+	}
+}
+
+func BenchmarkWallNow(b *testing.B) {
+	w := NewWall(time.Unix(0, 0), time.Second)
+	b.ReportAllocs()
+	for b.Loop() {
+		sink = w.Now()
+	}
+}
+
+func BenchmarkWallNowMicro(b *testing.B) {
+	w := NewWall(time.Unix(0, 0), time.Second)
+	b.ReportAllocs()
+	for b.Loop() {
+		sink = w.NowMicro()
+	}
+}
+
+func BenchmarkTimeNow(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		sink = time.Now().UnixMilli()
 	}
 }

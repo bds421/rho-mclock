@@ -64,3 +64,6 @@ func (c Clock) NowMicro() int64 {
 	delta := counterValue() - c.baseTicks
 	return c.baseUs + ticksToUs(delta, freq)
 }
+
+// wallFreq returns 0: a Wall reads the system clock here.
+func wallFreq() uint64 { return 0 }

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - Unreleased
+
+### Added
+- linux/amd64 fast path: reads the TSC (`LFENCE; RDTSC`) when the CPU reports an invariant TSC, its rate measured once per process at the first clock to within 10 ppm or for at most 250 ms; above 100 ppm the fallback stays
+- `MCLOCK_FALLBACK=1` keeps every clock of the process on the system clock (for virtual machines)
+- `Wall` and `NewWall(epoch, every)`: a clock that follows the system's wall clock, reading the counter and re-reading the system clock every interval; it may step with the system clock
+
 ## [0.2.1] - 2026-03-14
 
 ### Changed

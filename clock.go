@@ -5,12 +5,12 @@ import "time"
 // Clock is a monotonic millisecond clock.
 //
 // On darwin/arm64 (Apple Silicon), it reads the hardware counter register
-// directly for ~5-8 ns timestamps. On other platforms, it falls back to
-// [time.Since].
+// directly for ~2 ns timestamps; on linux/amd64 with an invariant TSC it
+// reads the TSC (~15 ns). On other platforms, it falls back to [time.Since].
 type Clock struct {
-	baseTicks uint64    // arm64: CNTVCT_EL0 at creation
-	baseMs    int64     // arm64: time.Since(epoch) at creation
-	baseUs    int64     // arm64: time.Since(epoch) in microseconds at creation
+	baseTicks uint64    // counter: the counter at creation
+	baseMs    int64     // counter: time.Since(epoch) at creation
+	baseUs    int64     // counter: time.Since(epoch) in microseconds at creation
 	epoch     time.Time // fallback: stored epoch with monotonic reading
 }
 
